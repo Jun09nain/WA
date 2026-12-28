@@ -1,0 +1,12 @@
+# Compiled binary
+whatsapp-arch
+
+# Arch Linux makepkg artifacts
+pkg/
+src/
+*.pkg.tar.*
+
+# Local SQLite session & chat data
+*.db
+*.db-shm
+*.db-wal
