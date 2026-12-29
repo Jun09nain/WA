@@ -3,6 +3,7 @@ package wa
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"time"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -63,6 +64,7 @@ func NewLocalStore(dbPath string) (*LocalStore, error) {
 		db.Close()
 		return nil, err
 	}
+	_ = os.Chmod(dbPath, 0o600)
 
 	return &LocalStore{db: db}, nil
 }
@@ -94,7 +96,8 @@ func (s *LocalStore) UpsertChat(jid, name, lastMsg string, ts int64, incrementUn
 }
 
 // SaveMessage stores a message and updates its parent chat.
-func (s *LocalStore) SaveMessage(msg ChatMessage, chatName string, incrementUnread bool) error {
+// It returns true if the message was newly inserted (not a duplicate).
+func (s *LocalStore) SaveMessage(msg ChatMessage, chatName string, incrementUnread bool) (bool, error) {
 	if msg.Timestamp == 0 {
 		msg.Timestamp = time.Now().Unix()
 	}
@@ -102,18 +105,22 @@ func (s *LocalStore) SaveMessage(msg ChatMessage, chatName string, incrementUnre
 	if msg.FromMe {
 		fromMe = 1
 	}
-	_, err := s.db.Exec(`
+	res, err := s.db.Exec(`
 		INSERT OR IGNORE INTO messages (id, chat_jid, sender_jid, sender_name, body, timestamp, from_me)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`, msg.ID, msg.ChatJID, msg.SenderJID, msg.SenderName, msg.Body, msg.Timestamp, fromMe)
 	if err != nil {
-		return err
+		return false, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return false, nil
 	}
 
 	if chatName == "" {
 		chatName = msg.ChatJID
 	}
-	return s.UpsertChat(msg.ChatJID, chatName, msg.Body, msg.Timestamp, incrementUnread)
+	return true, s.UpsertChat(msg.ChatJID, chatName, msg.Body, msg.Timestamp, incrementUnread)
 }
 
 // ClearUnread resets the unread counter for a chat.

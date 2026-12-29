@@ -3,6 +3,7 @@ package wa
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -47,6 +48,7 @@ func NewService(ctx context.Context, dataDir string, cb Callbacks) (*Service, er
 	if err != nil {
 		return nil, fmt.Errorf("open session store: %w", err)
 	}
+	_ = os.Chmod(sessionDB, 0o600)
 
 	chatDB := filepath.Join(dataDir, "chat.db")
 	localStore, err := NewLocalStore(chatDB)
@@ -113,6 +115,15 @@ func (s *Service) Connect(ctx context.Context) error {
 				case "timeout":
 					if s.cb.OnDisconnected != nil {
 						s.cb.OnDisconnected("QR code kedaluwarsa. Memuat ulang...")
+					}
+					if ctx.Err() == nil && !s.IsLoggedIn() {
+						s.client.Disconnect()
+						go func() {
+							time.Sleep(1 * time.Second)
+							if ctx.Err() == nil && !s.IsLoggedIn() {
+								_ = s.Connect(ctx)
+							}
+						}()
 					}
 				case "error":
 					if s.cb.OnError != nil {
@@ -196,7 +207,7 @@ func (s *Service) SendText(ctx context.Context, chatJIDStr, text string) (ChatMe
 	}
 
 	chatName := s.resolveChatName(ctx, jid.ToNonAD(), "")
-	_ = s.store.SaveMessage(msg, chatName, false)
+	_, _ = s.store.SaveMessage(msg, chatName, false)
 
 	return msg, nil
 }
@@ -275,7 +286,7 @@ func (s *Service) handleEvent(rawEvt any) {
 		s.mu.Unlock()
 
 		incUnread := !evt.Info.IsFromMe && !isActive
-		if err := s.store.SaveMessage(msg, chatName, incUnread); err == nil {
+		if inserted, err := s.store.SaveMessage(msg, chatName, incUnread); err == nil && inserted {
 			if s.cb.OnNewMessage != nil {
 				s.cb.OnNewMessage(msg, chatName)
 			}
@@ -323,7 +334,7 @@ func (s *Service) handleEvent(rawEvt any) {
 					Timestamp:  int64(wmi.GetMessageTimestamp()),
 					FromMe:     fromMe,
 				}
-				_ = s.store.SaveMessage(msg, chatName, false)
+				_, _ = s.store.SaveMessage(msg, chatName, false)
 			}
 		}
 		if s.cb.OnChatsRefreshed != nil {

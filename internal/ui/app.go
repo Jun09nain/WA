@@ -51,6 +51,7 @@ type App struct {
 	connStatus    string
 	loginStatus   string
 	qrImg         image.Image
+	searchFilter  string
 	chats         []wa.ChatSummary
 	activeChatJID string
 	activeName    string
@@ -65,7 +66,7 @@ type App struct {
 	newChatEditor widget.Editor
 	chatList      widget.List
 	msgList       widget.List
-	chatClicks    []widget.Clickable
+	chatClicks    map[string]*widget.Clickable
 	sendBtn       widget.Clickable
 	newChatBtn    widget.Clickable
 	logoutBtn     widget.Clickable
@@ -91,6 +92,7 @@ func NewApp(_ string, dataDir string) (*App, error) {
 		cancel:      cancel,
 		loginStatus: "Memuat QR code...",
 		connStatus:  "Menghubungkan...",
+		chatClicks:  make(map[string]*widget.Clickable),
 	}
 	a.chatList.Axis = layout.Vertical
 	a.msgList.Axis = layout.Vertical
@@ -149,6 +151,9 @@ func NewApp(_ string, dataDir string) (*App, error) {
 			isActive := msg.ChatJID == a.activeChatJID
 			if isActive {
 				a.messages = append(a.messages, msg)
+				if len(a.messages) > 200 {
+					a.messages = a.messages[len(a.messages)-200:]
+				}
 				a.scrollEnd = true
 			}
 			a.mu.Unlock()
@@ -230,15 +235,20 @@ func (a *App) invalidate() {
 }
 
 func (a *App) reloadChats() {
-	filter := strings.TrimSpace(a.searchEditor.Text())
+	a.mu.Lock()
+	filter := a.searchFilter
+	a.mu.Unlock()
+
 	chats, err := a.svc.Store().ListChats(filter)
 	if err != nil {
 		return
 	}
 	a.mu.Lock()
 	a.chats = chats
-	if len(a.chatClicks) < len(chats) {
-		a.chatClicks = make([]widget.Clickable, len(chats))
+	for _, c := range chats {
+		if _, ok := a.chatClicks[c.JID]; !ok {
+			a.chatClicks[c.JID] = new(widget.Clickable)
+		}
 	}
 	a.mu.Unlock()
 }
@@ -316,12 +326,40 @@ func (a *App) loop(w *app.Window) error {
 }
 
 func (a *App) handleInputEvents(gtx layout.Context) {
+	a.mu.Lock()
+	modalOpen := a.showNewChat
+	a.mu.Unlock()
+
+	if modalOpen {
+		for {
+			ev, ok := a.newChatEditor.Update(gtx)
+			if !ok {
+				break
+			}
+			if _, isSubmit := ev.(widget.SubmitEvent); isSubmit {
+				a.submitNewChat()
+			}
+		}
+		if a.modalCloseBtn.Clicked(gtx) {
+			a.mu.Lock()
+			a.showNewChat = false
+			a.mu.Unlock()
+		}
+		if a.modalStartBtn.Clicked(gtx) {
+			a.submitNewChat()
+		}
+		return
+	}
+
 	for {
 		ev, ok := a.searchEditor.Update(gtx)
 		if !ok {
 			break
 		}
 		if _, isChange := ev.(widget.ChangeEvent); isChange {
+			a.mu.Lock()
+			a.searchFilter = strings.TrimSpace(a.searchEditor.Text())
+			a.mu.Unlock()
 			a.reloadChats()
 		}
 	}
@@ -332,15 +370,6 @@ func (a *App) handleInputEvents(gtx layout.Context) {
 		}
 		if _, isSubmit := ev.(widget.SubmitEvent); isSubmit {
 			a.sendCurrentMessage()
-		}
-	}
-	for {
-		ev, ok := a.newChatEditor.Update(gtx)
-		if !ok {
-			break
-		}
-		if _, isSubmit := ev.(widget.SubmitEvent); isSubmit {
-			a.submitNewChat()
 		}
 	}
 	if a.sendBtn.Clicked(gtx) {
@@ -357,21 +386,17 @@ func (a *App) handleInputEvents(gtx layout.Context) {
 			_ = a.svc.Logout(a.ctx)
 		}()
 	}
-	if a.modalCloseBtn.Clicked(gtx) {
-		a.mu.Lock()
-		a.showNewChat = false
-		a.mu.Unlock()
-	}
-	if a.modalStartBtn.Clicked(gtx) {
-		a.submitNewChat()
-	}
 
 	a.mu.Lock()
 	chats := a.chats
+	clicks := make([]*widget.Clickable, len(chats))
+	for i, c := range chats {
+		clicks[i] = a.chatClicks[c.JID]
+	}
 	a.mu.Unlock()
-	for i := range chats {
-		if i < len(a.chatClicks) && a.chatClicks[i].Clicked(gtx) {
-			a.openChat(chats[i].JID, chats[i].Name)
+	for i, c := range chats {
+		if clicks[i] != nil && clicks[i].Clicked(gtx) {
+			a.openChat(c.JID, c.Name)
 		}
 	}
 }
@@ -528,6 +553,13 @@ func (a *App) drawSidebar(gtx layout.Context) layout.Dimensions {
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return material.List(a.theme, &a.chatList).Layout(gtx, len(chats), func(gtx layout.Context, i int) layout.Dimensions {
 					c := chats[i]
+					a.mu.Lock()
+					clk := a.chatClicks[c.JID]
+					if clk == nil {
+						clk = new(widget.Clickable)
+						a.chatClicks[c.JID] = clk
+					}
+					a.mu.Unlock()
 					bg := colBg
 					if c.JID == activeJID {
 						bg = colPanelHover
@@ -536,7 +568,7 @@ func (a *App) drawSidebar(gtx layout.Context) layout.Dimensions {
 					if name == "" {
 						name = c.JID
 					}
-					return material.Clickable(gtx, &a.chatClicks[i], func(gtx layout.Context) layout.Dimensions {
+					return material.Clickable(gtx, clk, func(gtx layout.Context) layout.Dimensions {
 						return drawRoundedBox(gtx, bg, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
 							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,

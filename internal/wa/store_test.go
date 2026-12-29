@@ -17,7 +17,7 @@ func TestLocalStoreAndUnread(t *testing.T) {
 	defer store.Close()
 
 	jid := "628123456789@s.whatsapp.net"
-	err = store.SaveMessage(ChatMessage{
+	inserted, err := store.SaveMessage(ChatMessage{
 		ID:         "m1",
 		ChatJID:    jid,
 		SenderJID:  jid,
@@ -26,8 +26,20 @@ func TestLocalStoreAndUnread(t *testing.T) {
 		Timestamp:  1000,
 		FromMe:     false,
 	}, "Budi", true)
-	if err != nil {
-		t.Fatalf("SaveMessage: %v", err)
+	if err != nil || !inserted {
+		t.Fatalf("SaveMessage: inserted=%v err=%v", inserted, err)
+	}
+	dupInserted, err := store.SaveMessage(ChatMessage{
+		ID:         "m1",
+		ChatJID:    jid,
+		SenderJID:  jid,
+		SenderName: "Budi",
+		Body:       "Halo!",
+		Timestamp:  1000,
+		FromMe:     false,
+	}, "Budi", true)
+	if err != nil || dupInserted {
+		t.Fatalf("expected duplicate to be ignored: inserted=%v err=%v", dupInserted, err)
 	}
 
 	chats, err := store.ListChats("")
